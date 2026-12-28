@@ -2,12 +2,15 @@
 
 Find local businesses with no website listed, build them one, and keep everything you charge.
 
-Shopfront is a free, open-source web app. It has no accounts, credits, API keys or server.
+Shopfront is a free, open-source web app with no accounts, credits or server. AI writing is optional and uses your own API key.
+
+**Use it now:** https://scrollwrightco-wq.github.io/shopfront/
 
 ## What it does
 
 - **Find:** search any town on OpenStreetMap and filter to businesses with no website listed.
 - **Build:** start from a template filled with the business's own details. Click text to edit it, add a photo, and pick a style and colour.
+- **Write (optional):** have Claude write the text from facts you give it, using your own API key.
 - **Track:** keep leads, notes and statuses. Export them as CSV.
 - **Hand over:** download each site as one HTML file that you can host anywhere.
 
@@ -32,6 +35,16 @@ Then open http://localhost:4173.
 Rename the downloaded file to `index.html` and upload it to any static host, such as GitHub Pages, Netlify or Cloudflare Pages. Connect the client's domain in that host's settings. Check the host's terms for commercial use.
 
 To charge clients, use your own payment provider. Shopfront does not handle payments.
+
+## AI writing
+
+Open a site, add a few facts about the business, paste a Claude API key and choose **Write the text**. **Undo** brings back what was there before.
+
+- **Cost:** a run usually costs a few US cents, billed by Anthropic to the key you use. [Get a key](https://platform.claude.com/docs/en/get-api-key), and consider setting a spend limit in the Claude Console.
+- **Your key:** it goes only to Anthropic and is kept in the browser tab until you close it. It is never saved with your sites or included in backups. Avoid using it on a shared computer.
+- **What is sent:** the business name, type, address, hours, service titles and your facts.
+- **Accuracy:** Claude is told not to invent anything, but check every line before you publish.
+- **Model:** set in `js/ai.js`. The default, Claude Opus 5.6, needs an organization with standard 30-day data retention.
 
 ## Good to know
 
