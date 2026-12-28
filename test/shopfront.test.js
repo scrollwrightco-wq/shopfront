@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parsePlace, buildQuery } from '../js/places.js';
+import { parsePlace, buildQuery, googleLinks, webLink } from '../js/places.js';
 import { renderSite, newSite, toCsv, readableHours, setField, CATEGORIES } from '../js/site.js';
 import { clean } from '../js/store.js';
 import { buildRequest, readReply, explainError } from '../js/ai.js';
@@ -51,3 +51,13 @@ test('bad AI replies are rejected', () => {
   assert.throws(() => readReply({ stop_reason: 'end_turn', content: [] }));
 });
 test('AI errors are explained', () => { assert.match(explainError(401, 'CORS requests are not allowed for this Organization'), /blocks requests/); assert.match(explainError(400, 'Your credit balance is too low'), /credit/); assert.match(explainError(401), /not accepted/); });
+test('extra details are readable', () => {
+  const x = Object.fromEntries(parsePlace(el({ cuisine: 'fish_and_chips;pizza', wheelchair: 'limited', 'payment:cash': 'yes', takeaway: 'weird' })).extra);
+  assert.equal(x.Cuisine, 'fish and chips, pizza'); assert.equal(x['Wheelchair access'], 'Partly'); assert.equal(x.Payment, 'Cash'); assert.equal(x.Takeaway, undefined);
+});
+test('links are safe', () => {
+  assert.equal(webLink('javascript:alert(1)'), ''); assert.equal(webLink('somehandle'), ''); assert.equal(webLink('www.a.com/x'), 'https://www.a.com/x');
+  const q = new URL(googleLinks({ name: 'A&B', kind: 'cafe', address: '1 High St, BA1' }, { street: 'High St', town: 'Bath', country: 'United Kingdom' }).maps).searchParams.get('query');
+  assert.equal(q, 'A&B cafe, High St, Bath, United Kingdom');
+  assert.ok(googleLinks({ name: 'Zed', address: '1 High St' }).maps.includes('1+High+St'));
+});
