@@ -9,6 +9,7 @@ Shopfront is a free, open-source web app with no accounts, credits or server. AI
 ## What it does
 
 - **Find:** search any town on OpenStreetMap and filter to businesses with no website listed.
+- **Check:** click a business for its address, phone, hours and other details, with its Google rating card and links to its reviews.
 - **Build:** start from a template filled with the business's own details. Click text to edit it, add a photo, and pick a style and colour.
 - **Write (optional):** have Claude write the text from facts you give it, using your own API key.
 - **Track:** keep leads, notes and statuses. Export them as CSV.
@@ -49,6 +50,7 @@ Open a site, add a few facts about the business, paste a Claude API key and choo
 ## Good to know
 
 - "No website listed" means OpenStreetMap has none on record. The business may still have one, so check first.
+- Opening a business loads a Google Maps card, which sends its name and address to Google. The card needs no key, but Google could change or withdraw it. Reviews themselves open on Google.
 - Leads and sites are saved only in your browser. Use **Back up** regularly.
 - Searches use the public Overpass and Nominatim servers, which are shared and rate limited. For heavy use, run your own and change the addresses in `js/places.js`.
 - Follow local rules on contacting businesses and storing contact details.
