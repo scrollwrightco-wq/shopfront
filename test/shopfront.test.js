@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { parsePlace, buildQuery } from '../js/places.js';
 import { renderSite, newSite, toCsv, readableHours, setField, CATEGORIES } from '../js/site.js';
 import { clean } from '../js/store.js';
+import { buildRequest, readReply, explainError } from '../js/ai.js';
 
 const el = tags => ({ type: 'node', id: 1, lat: 1, lon: 2, tags: { name: 'A', ...tags } });
 
@@ -35,3 +36,18 @@ test('csv blocks formulas but keeps phones', () => {
 });
 test('setField ignores unknown paths', () => { const s = newSite({ id: 'x', name: 'Z' }); setField(s, '__proto__.x', 1); setField(s, 'services.0.title', 'Hi'); assert.equal(s.services[0].title, 'Hi'); assert.equal({}.x, undefined); });
 test('backup validation', () => { assert.throws(() => clean({ a: 1 })); assert.equal(clean({ leads: { a: { name: 'A', status: 'zz' } }, sites: {} }).leads.a.status, 'new'); });
+
+const text = { headline: ' H ', tagline: 'T', servicesTitle: 'S', services: [{ title: 'a', text: 'b' }, { title: '', text: 'x' }], aboutTitle: 'A', about: 'B' };
+const reply = (d, stop_reason = 'end_turn') => ({ stop_reason, content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: JSON.stringify(d) }] });
+test('AI request carries the facts and leaves out contact details', () => {
+  const body = JSON.stringify(buildRequest({ ...newSite({ id: 'x', name: 'Zed', phone: '0123', email: 'a@b.c' }), facts: 'two chairs' }, 'hairdresser'));
+  assert.ok(body.includes('two chairs') && body.includes('hairdresser') && body.includes('Zed'));
+  assert.ok(!body.includes('0123') && !body.includes('a@b.c'));
+});
+test('AI reply is trimmed and empty services dropped', () => { const r = readReply(reply(text)); assert.equal(r.headline, 'H'); assert.equal(r.services.length, 1); });
+test('bad AI replies are rejected', () => {
+  for (const stop of ['refusal', 'max_tokens', 'schema_enforcement_failed']) assert.throws(() => readReply(reply(text, stop)));
+  assert.throws(() => readReply(reply({ ...text, about: '' }))); assert.throws(() => readReply(reply({ ...text, services: [] })));
+  assert.throws(() => readReply({ stop_reason: 'end_turn', content: [] }));
+});
+test('AI errors are explained', () => { assert.match(explainError(401, 'CORS requests are not allowed for this Organization'), /blocks requests/); assert.match(explainError(400, 'Your credit balance is too low'), /credit/); assert.match(explainError(401), /not accepted/); });
