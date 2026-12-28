@@ -1,5 +1,6 @@
 import { searchArea, findTown } from './places.js';
 import { renderSite, newSite, setField, toCsv, THEMES, CATEGORIES, esc } from './site.js';
+import { writeText } from './ai.js';
 import { load, save, clean, STATUSES } from './store.js';
 
 const $ = id => document.getElementById(id);
@@ -116,12 +117,43 @@ function edit(p) {
   drawFields(); preview(); show('editor');
 }
 
+// The API key lives in this tab only. It is never saved with sites or put in backups.
+const getKey = () => { try { return sessionStorage.getItem('shopfront.key') || ''; } catch { return ''; } };
+const setKey = k => { try { k ? sessionStorage.setItem('shopfront.key', k) : sessionStorage.removeItem('shopfront.key'); } catch { /* storage blocked */ } };
+let writing = false, undo = null;
+
+async function writeWithAi() {
+  const site = current, key = $('key').value.trim();
+  if (writing) return;
+  if (!key) { $('aimsg').textContent = 'Paste your Claude API key first.'; $('key').focus(); return; }
+  setKey(key);
+  writing = true; drawFields();
+  $('aimsg').textContent = 'This can take up to a minute.';
+  let message;
+  try {
+    const text = await writeText(site, db.leads[site.id]?.kind, key);
+    undo = { site, text: structuredClone(Object.fromEntries(Object.keys(text).map(k => [k, site[k]]))) };
+    Object.assign(site, text);
+    persist();
+    message = 'Done. Check that every line is true before you publish.';
+  } catch (e) { message = e.message; }
+  writing = false;
+  drawFields();
+  if (site === current) { preview(); $('aimsg').textContent = message; } else toast(`${site.name}: ${message}`);
+}
+
 function drawFields() {
   const s = current, input = (k, label, type = 'text', extra = '') => `<label>${label}<input name="${k}" type="${type}" value="${esc(s[k])}" ${extra}></label>`;
   $('fields').innerHTML = `<h1>${esc(s.name)}</h1>
 <label>Style<select name="theme">${Object.entries(THEMES).map(([k, v]) => `<option value="${k}" ${k === s.theme ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
 ${input('accent', 'Colour', 'color')}
 <label>Main photo<input id="photo" type="file" accept="image/*"></label>${s.hero ? '<button type="button" id="nophoto">Remove photo</button>' : ''}
+<h2>Write with AI</h2>
+<label>Facts about the business<textarea name="facts" rows="4" placeholder="Family run, two chairs, walk-ins welcome">${esc(s.facts)}</textarea></label>
+<label>Your Claude API key<input id="key" type="password" autocomplete="off" spellcheck="false" value="${esc(getKey())}"></label>
+<div class="row"><button type="button" id="write" class="primary" ${writing ? 'disabled' : ''}>${writing ? 'Writing…' : 'Write the text'}</button>${undo?.site === s ? '<button type="button" id="undo">Undo</button>' : ''}</div>
+<p id="aimsg" class="hint" role="status"></p>
+<p class="hint">Each run usually costs a few US cents, billed to your key. The key is forgotten when you close this tab. The business name, type, address, hours, services and facts are sent to Anthropic. <a href="https://platform.claude.com/docs/en/get-api-key" target="_blank" rel="noopener">Get a key</a></p>
 <h2>Services</h2><div class="row"><button type="button" id="more">Add one</button><button type="button" id="less" ${s.services.length ? '' : 'disabled'}>Remove last</button></div>
 <h2>Contact details</h2>${input('phone', 'Phone', 'tel')}${input('email', 'Email', 'email')}${input('address', 'Address')}
 <label>Opening hours<textarea name="hours" rows="4">${esc(s.hours)}</textarea></label>
@@ -130,6 +162,9 @@ ${input('lang', 'Language code', 'text', 'maxlength="8"')}`;
   const redraw = () => { persist(); drawFields(); preview(); };
   $('more').onclick = () => { current.services.push({ title: 'New service', text: 'Add a sentence about this.' }); redraw(); };
   $('less').onclick = () => { current.services.pop(); redraw(); };
+  $('key').onchange = e => setKey(e.target.value.trim());
+  $('write').onclick = writeWithAi;
+  if ($('undo')) $('undo').onclick = () => { Object.assign(current, undo.text); undo = null; redraw(); $('aimsg').textContent = 'Your earlier text is back.'; };
   if ($('nophoto')) $('nophoto').onclick = () => { current.hero = ''; redraw(); };
   $('photo').onchange = async e => {
     const site = current;
