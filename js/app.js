@@ -1,5 +1,5 @@
-import { searchArea, findTown } from './places.js';
-import { renderSite, newSite, setField, toCsv, THEMES, CATEGORIES, esc } from './site.js';
+import { searchArea, findTown, locate, googleLinks, webLink } from './places.js';
+import { renderSite, newSite, readableHours, setField, toCsv, THEMES, CATEGORIES, esc } from './site.js';
 import { writeText } from './ai.js';
 import { load, save, clean, STATUSES } from './store.js';
 
@@ -38,19 +38,63 @@ function drawPlaces() {
   for (const p of rows) {
     const li = document.createElement('li');
     li.innerHTML = `<button class="name">${esc(p.name)}</button><span class="meta">${esc(p.kind)}${p.address ? `, ${esc(p.address)}` : ''}</span><span class="meta">${p.website ? 'Has a website' : p.social ? '<b>Social page only</b>' : '<b>No website listed</b>'}</span><div class="row"><button class="build">${db.sites[p.id] ? 'Edit site' : 'Build site'}</button><button class="keep" ${db.leads[p.id] ? 'disabled' : ''}>${db.leads[p.id] ? 'Saved' : 'Save lead'}</button></div>`;
-    const pick = () => { list.querySelector('.on')?.classList.remove('on'); li.classList.add('on'); };
     const pin = L.circleMarker([p.lat, p.lon], { radius: 8, weight: 2, color: '#fff', fillOpacity: 1, fillColor: p.website ? '#68738a' : '#d9480f' }).bindTooltip(esc(p.name)).addTo(pins);
-    pin.on('click', () => { pick(); li.scrollIntoView({ block: 'nearest' }); });
-    li.querySelector('.name').onclick = () => { pick(); map.panTo([p.lat, p.lon]); pin.openTooltip(); };
+    pin.on('click', () => openPlace(p));
+    li.querySelector('.name').onclick = () => openPlace(p);
     li.querySelector('.build').onclick = () => edit(p);
     li.querySelector('.keep').onclick = e => { keep(p); e.target.textContent = 'Saved'; e.target.disabled = true; };
     list.append(li);
   }
   if (places.length) $('msg').textContent = `${rows.length} shown of ${places.length} found${places.length >= 790 ? ' (the limit, so zoom in to see the rest)' : ''}. Listings can be out of date, so check before you visit.`;
 }
+// ---- Business details
+let openId = null, halo = null, listScroll = 0;
+const panel = $('place').parentElement;
+
+async function openPlace(p) {
+  if (!panel.classList.contains('detail')) listScroll = panel.scrollTop;
+  openId = p.id;
+  const link = (v, label) => { const u = webLink(v); return u ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(label || v)}</a>` : esc(v); };
+  const phone = String(p.phone || '').split(';')[0], tel = phone.replace(/[^\d+]/g, '');
+  const row = (k, html) => (html ? `<dt>${esc(k)}</dt><dd>${html}</dd>` : '');
+  const extra = (Array.isArray(p.extra) ? p.extra : []).filter(Array.isArray);
+  $('place').innerHTML = `<button id="back">Back to results</button>
+<div><h2 tabindex="-1">${esc(p.name)}</h2><p class="meta">${esc(p.kind)}</p></div>
+<div class="row wrap"><button class="primary build">${db.sites[p.id] ? 'Edit site' : 'Build site'}</button><button class="keep" ${db.leads[p.id] ? 'disabled' : ''}>${db.leads[p.id] ? 'Saved' : 'Save lead'}</button></div>
+<dl>${row('Address', `<span id="addr">${esc(p.address) || 'Not listed'}</span>`)}${row('Phone', tel ? `<a href="tel:${tel}">${esc(phone)}</a>` : 'Not listed')}${row('Email', p.email && `<a href="mailto:${esc(p.email)}">${esc(p.email)}</a>`)}${row('Website', p.website ? link(p.website) : '<b>None listed</b>')}${row('Social', p.social && link(p.social))}${row('Opening hours', esc(readableHours(p.hours)) || 'Not listed')}${extra.map(([k, v]) => row(k, esc(v))).join('')}</dl>
+<h3>On Google</h3><div id="google"></div>
+<p class="hint">Details above come from OpenStreetMap. Ratings and reviews come from Google, which may match a different business, so check the name. No rating shown? Google may not list it under this name, or it may have closed.</p>`;
+  $('back').onclick = closePlace;
+  $('place').querySelector('.build').onclick = () => edit(p);
+  $('place').querySelector('.keep').onclick = e => { keep(p); e.target.textContent = 'Saved'; e.target.disabled = true; };
+  panel.classList.add('detail'); panel.scrollTop = 0;
+  $('place').querySelector('h2').focus({ preventScroll: true });
+  halo?.remove(); halo = null;
+  if (map && p.lat != null) { map.panTo([p.lat, p.lon]); halo = L.circleMarker([p.lat, p.lon], { radius: 14, weight: 4, color: '#2349c5', fill: false, interactive: false }).addTo(map); }
+
+  const at = p.lat == null ? {} : await locate(p.lat, p.lon).catch(() => ({}));
+  if (openId !== p.id) return;
+  const near = [at.street, at.town].filter(Boolean).join(', ');
+  if (!p.address && near) $('addr').textContent = `Near ${near}`;
+  const g = googleLinks(p, at);
+  $('google').innerHTML = `<div class="gmap"><iframe title="${esc(p.name)} on Google Maps" src="${esc(g.embed)}" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"></iframe></div><div class="row wrap"><a class="btn" href="${esc(g.maps)}" target="_blank" rel="noopener noreferrer">Reviews and photos</a><a class="btn" href="${esc(g.search)}" target="_blank" rel="noopener noreferrer">Google search</a></div>`;
+  fitGoogle();
+}
+
+// Google leaves the rating out of small maps, so the map is drawn at 440 by 330 and scaled to fit.
+function fitGoogle() { const box = panel.querySelector('.gmap'); if (box?.clientWidth) box.style.setProperty('--k', box.clientWidth / 440); }
+addEventListener('resize', fitGoogle);
+
+function closePlace() {
+  openId = null; halo?.remove(); halo = null;
+  panel.classList.remove('detail'); $('place').replaceChildren(); drawPlaces();
+  panel.scrollTop = listScroll;
+}
+
 $('only').onchange = $('chains').onchange = drawPlaces;
 
 $('search').onclick = async () => {
+  if (!map) return;
   if (map.getZoom() < 14) { $('msg').textContent = 'Zoom in to a neighbourhood or town centre first.'; return; }
   const b = map.getBounds();
   $('search').disabled = true; $('msg').textContent = 'Searching…';
@@ -79,10 +123,11 @@ function drawLeads() {
     const el = document.createElement('div'); el.className = 'lead';
     el.innerHTML = `<div><h2>${esc(l.name)}</h2><p class="meta">${[l.kind, l.address, l.phone, l.email].filter(Boolean).map(esc).join('<br>')}</p></div>
 <div><label class="sr">Notes for ${esc(l.name)}</label><textarea rows="2" placeholder="Notes, price agreed, payment link" aria-label="Notes for ${esc(l.name)}">${esc(l.notes)}</textarea></div>
-<div class="row wrap"><select aria-label="Status of ${esc(l.name)}" style="width:auto">${order.map(k => `<option value="${k}" ${k === l.status ? 'selected' : ''}>${STATUSES[k]}</option>`).join('')}</select><button class="e">${db.sites[l.id] ? 'Edit site' : 'Build site'}</button><button class="d">Remove</button></div>`;
+<div class="row wrap"><select aria-label="Status of ${esc(l.name)}" style="width:auto">${order.map(k => `<option value="${k}" ${k === l.status ? 'selected' : ''}>${STATUSES[k]}</option>`).join('')}</select><button class="i">Details</button><button class="e">${db.sites[l.id] ? 'Edit site' : 'Build site'}</button><button class="d">Remove</button></div>`;
     el.querySelector('label').remove();
     el.querySelector('textarea').onchange = e => { l.notes = e.target.value; persist(); };
     el.querySelector('select').onchange = e => { l.status = e.target.value; persist(); };
+    el.querySelector('.i').onclick = () => { show('find'); openPlace(l); };
     el.querySelector('.e').onclick = () => edit(l);
     el.querySelector('.d').onclick = () => { if (confirm(`Remove ${l.name} and its site? This cannot be undone.`)) { delete db.leads[l.id]; delete db.sites[l.id]; persist(); drawLeads(); } };
     box.append(el);
