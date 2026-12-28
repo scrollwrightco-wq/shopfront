@@ -1,0 +1,177 @@
+import { searchArea, findTown } from './places.js';
+import { renderSite, newSite, setField, toCsv, THEMES, CATEGORIES, esc } from './site.js';
+import { load, save, clean, STATUSES } from './store.js';
+
+const $ = id => document.getElementById(id);
+let db = load(), places = [], current = null, toastTimer;
+
+function toast(text) { $('toast').textContent = text; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').textContent = ''; }, 4500); }
+function persist() { if (!save(db)) toast('Browser storage is full, so this change is not saved. Use a smaller photo.'); $('count').textContent = Object.keys(db.leads).length || ''; }
+function download(name, text, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  Object.assign(document.createElement('a'), { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+const slug = s => s.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'site';
+
+function show(view) {
+  for (const v of ['find', 'leads', 'editor']) $(v).hidden = v !== view;
+  document.querySelectorAll('[data-view]').forEach(b => (b.dataset.view === view ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
+  if (view === 'leads') drawLeads();
+  if (view === 'find') { map?.invalidateSize(); drawPlaces(); }
+}
+document.querySelectorAll('[data-view]').forEach(b => { b.onclick = () => show(b.dataset.view); });
+
+// ---- Find
+const map = window.L?.map('map').setView([51.3813, -2.359], 16);
+const pins = map && L.layerGroup().addTo(map);
+if (map) L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
+else { $('msg').textContent = 'The map could not load. Check your connection. You can still add businesses under Leads.'; $('search').disabled = true; }
+
+const visible = () => places.filter(p => (!$('only').checked || !p.website) && (!$('chains').checked || !p.chain));
+
+function drawPlaces() {
+  if (!map) return;
+  const rows = visible(), list = $('results');
+  pins.clearLayers(); list.replaceChildren();
+  for (const p of rows) {
+    const li = document.createElement('li');
+    li.innerHTML = `<button class="name">${esc(p.name)}</button><span class="meta">${esc(p.kind)}${p.address ? `, ${esc(p.address)}` : ''}</span><span class="meta">${p.website ? 'Has a website' : p.social ? '<b>Social page only</b>' : '<b>No website listed</b>'}</span><div class="row"><button class="build">${db.sites[p.id] ? 'Edit site' : 'Build site'}</button><button class="keep" ${db.leads[p.id] ? 'disabled' : ''}>${db.leads[p.id] ? 'Saved' : 'Save lead'}</button></div>`;
+    const pick = () => { list.querySelector('.on')?.classList.remove('on'); li.classList.add('on'); };
+    const pin = L.circleMarker([p.lat, p.lon], { radius: 8, weight: 2, color: '#fff', fillOpacity: 1, fillColor: p.website ? '#68738a' : '#d9480f' }).bindTooltip(esc(p.name)).addTo(pins);
+    pin.on('click', () => { pick(); li.scrollIntoView({ block: 'nearest' }); });
+    li.querySelector('.name').onclick = () => { pick(); map.panTo([p.lat, p.lon]); pin.openTooltip(); };
+    li.querySelector('.build').onclick = () => edit(p);
+    li.querySelector('.keep').onclick = e => { keep(p); e.target.textContent = 'Saved'; e.target.disabled = true; };
+    list.append(li);
+  }
+  if (places.length) $('msg').textContent = `${rows.length} shown of ${places.length} found${places.length >= 790 ? ' (the limit, so zoom in to see the rest)' : ''}. Listings can be out of date, so check before you visit.`;
+}
+$('only').onchange = $('chains').onchange = drawPlaces;
+
+$('search').onclick = async () => {
+  if (map.getZoom() < 14) { $('msg').textContent = 'Zoom in to a neighbourhood or town centre first.'; return; }
+  const b = map.getBounds();
+  $('search').disabled = true; $('msg').textContent = 'Searching…';
+  try {
+    places = await searchArea({ south: b.getSouth(), west: b.getWest(), north: b.getNorth(), east: b.getEast() }, AbortSignal.timeout(40000));
+    drawPlaces();
+    if (!places.length) $('msg').textContent = 'No businesses are mapped here. Try a busier area.';
+  } catch (e) { $('msg').textContent = e.name === 'TimeoutError' ? 'The map server took too long. Zoom in and try again.' : e instanceof TypeError ? 'Could not reach the map server. Check your connection and try again.' : e.message; }
+  finally { $('search').disabled = false; }
+};
+$('town').onsubmit = async e => {
+  e.preventDefault();
+  if (!map) return;
+  try { const hit = await findTown($('q').value.trim()); if (hit) { map.setView([hit.lat, hit.lon], 16); $('msg').textContent = 'Now search this area.'; } else $('msg').textContent = 'No match for that place. Try adding the country.'; }
+  catch { $('msg').textContent = 'Place search is unavailable. Move the map by hand instead.'; }
+};
+
+// ---- Leads
+function keep(p) { if (!db.leads[p.id]) { db.leads[p.id] = { ...p, status: 'new', notes: '' }; persist(); } }
+
+function drawLeads() {
+  const box = $('leadlist'), order = Object.keys(STATUSES);
+  const leads = Object.values(db.leads).sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.name.localeCompare(b.name));
+  box.innerHTML = leads.length ? '' : '<p class="empty">No leads yet. Save one from the map, or add a business you already know.</p>';
+  for (const l of leads) {
+    const el = document.createElement('div'); el.className = 'lead';
+    el.innerHTML = `<div><h2>${esc(l.name)}</h2><p class="meta">${[l.kind, l.address, l.phone, l.email].filter(Boolean).map(esc).join('<br>')}</p></div>
+<div><label class="sr">Notes for ${esc(l.name)}</label><textarea rows="2" placeholder="Notes, price agreed, payment link" aria-label="Notes for ${esc(l.name)}">${esc(l.notes)}</textarea></div>
+<div class="row wrap"><select aria-label="Status of ${esc(l.name)}" style="width:auto">${order.map(k => `<option value="${k}" ${k === l.status ? 'selected' : ''}>${STATUSES[k]}</option>`).join('')}</select><button class="e">${db.sites[l.id] ? 'Edit site' : 'Build site'}</button><button class="d">Remove</button></div>`;
+    el.querySelector('label').remove();
+    el.querySelector('textarea').onchange = e => { l.notes = e.target.value; persist(); };
+    el.querySelector('select').onchange = e => { l.status = e.target.value; persist(); };
+    el.querySelector('.e').onclick = () => edit(l);
+    el.querySelector('.d').onclick = () => { if (confirm(`Remove ${l.name} and its site? This cannot be undone.`)) { delete db.leads[l.id]; delete db.sites[l.id]; persist(); drawLeads(); } };
+    box.append(el);
+  }
+}
+$('csv').onclick = () => download('leads.csv', '\ufeff' + toCsv(Object.values(db.leads).map(l => ({ ...l, status: STATUSES[l.status] }))), 'text/csv');
+$('backup').onclick = () => download('shopfront-backup.json', JSON.stringify(db), 'application/json');
+$('restore').onclick = () => $('file').click();
+$('file').onchange = async e => {
+  const file = e.target.files[0]; e.target.value = '';
+  if (!file) return;
+  try {
+    const next = clean(JSON.parse(await file.text()));
+    if (Object.keys(db.leads).length && !confirm('Replace everything saved in this browser with the backup?')) return;
+    db = next; persist(); drawLeads(); toast('Backup restored.');
+  } catch { toast('That file is not a Shopfront backup.'); }
+};
+const addForm = $('addbox').querySelector('form');
+addForm.category.innerHTML = CATEGORIES.map(c => `<option value="${c}">${c[0].toUpperCase() + c.slice(1)}</option>`).join('');
+$('add').onclick = () => { addForm.reset(); $('addbox').returnValue = ''; $('addbox').showModal(); };
+$('addbox').onclose = () => {
+  if ($('addbox').returnValue !== 'ok') return;
+  const v = Object.fromEntries(new FormData(addForm));
+  keep({ ...v, id: `own/${crypto.randomUUID()}`, kind: v.category }); drawLeads();
+};
+
+// ---- Editor
+function edit(p) {
+  keep(p);
+  if (!db.sites[p.id]) { db.sites[p.id] = newSite(p); persist(); }
+  current = db.sites[p.id];
+  drawFields(); preview(); show('editor');
+}
+
+function drawFields() {
+  const s = current, input = (k, label, type = 'text', extra = '') => `<label>${label}<input name="${k}" type="${type}" value="${esc(s[k])}" ${extra}></label>`;
+  $('fields').innerHTML = `<h1>${esc(s.name)}</h1>
+<label>Style<select name="theme">${Object.entries(THEMES).map(([k, v]) => `<option value="${k}" ${k === s.theme ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+${input('accent', 'Colour', 'color')}
+<label>Main photo<input id="photo" type="file" accept="image/*"></label>${s.hero ? '<button type="button" id="nophoto">Remove photo</button>' : ''}
+<h2>Services</h2><div class="row"><button type="button" id="more">Add one</button><button type="button" id="less" ${s.services.length ? '' : 'disabled'}>Remove last</button></div>
+<h2>Contact details</h2>${input('phone', 'Phone', 'tel')}${input('email', 'Email', 'email')}${input('address', 'Address')}
+<label>Opening hours<textarea name="hours" rows="4">${esc(s.hours)}</textarea></label>
+<h2>Contact form</h2>${input('formEndpoint', 'Form address', 'url', 'placeholder="https://"')}<p class="hint">Paste the address from a form service such as Formspree. Leave it blank for no form.</p>
+${input('lang', 'Language code', 'text', 'maxlength="8"')}`;
+  const redraw = () => { persist(); drawFields(); preview(); };
+  $('more').onclick = () => { current.services.push({ title: 'New service', text: 'Add a sentence about this.' }); redraw(); };
+  $('less').onclick = () => { current.services.pop(); redraw(); };
+  if ($('nophoto')) $('nophoto').onclick = () => { current.hero = ''; redraw(); };
+  $('photo').onchange = async e => {
+    const site = current;
+    try { site.hero = await shrink(e.target.files[0]); if (site === current) redraw(); else persist(); } catch { toast('That photo could not be read. Try a JPG or PNG.'); }
+  };
+}
+let timer;
+$('fields').onsubmit = e => e.preventDefault();
+$('fields').oninput = e => {
+  if (!e.target.name) return;
+  current[e.target.name] = e.target.value;
+  clearTimeout(timer); timer = setTimeout(() => { persist(); preview(); }, 250);
+};
+
+async function shrink(file) {
+  const bmp = await createImageBitmap(file), k = Math.min(1, 1400 / Math.max(bmp.width, bmp.height));
+  const c = Object.assign(document.createElement('canvas'), { width: Math.round(bmp.width * k), height: Math.round(bmp.height * k) });
+  const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(bmp, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', .8);
+}
+
+let scroll = 0;
+function preview() { scroll = $('frame').contentWindow?.scrollY || 0; $('frame').srcdoc = renderSite(current); }
+$('frame').onload = () => {
+  const doc = $('frame').contentDocument, site = current;
+  if (!doc || !site) return;
+  doc.documentElement.style.scrollBehavior = 'auto';
+  $('frame').contentWindow.scrollTo(0, scroll);
+  doc.addEventListener('click', e => { if (e.target.closest?.('a')) e.preventDefault(); });
+  doc.addEventListener('submit', e => e.preventDefault());
+  doc.querySelectorAll('[data-f]').forEach(el => {
+    el.contentEditable = 'true'; el.spellcheck = true;
+    el.addEventListener('paste', e => { e.preventDefault(); doc.execCommand('insertText', false, e.clipboardData.getData('text/plain')); });
+    el.addEventListener('keydown', e => { if (e.key === 'Enter' && el.dataset.f !== 'about') { e.preventDefault(); el.blur(); } });
+    el.addEventListener('input', () => { setField(site, el.dataset.f, el.innerText.trim()); persist(); });
+  });
+};
+$('phone').onclick = e => { const on = $('frame').classList.toggle('phone'); e.target.setAttribute('aria-pressed', on); };
+$('open').onclick = () => { const url = URL.createObjectURL(new Blob([renderSite(current)], { type: 'text/html' })); window.open(url, '_blank', 'noopener'); setTimeout(() => URL.revokeObjectURL(url), 60000); };
+$('download').onclick = () => {
+  if (/Add a sentence about this\.|Write a few lines here/.test(JSON.stringify(current)) && !confirm('This site still has placeholder text. Download it anyway?')) return;
+  download(`${slug(current.name)}.html`, renderSite(current), 'text/html');
+};
+
+persist();
